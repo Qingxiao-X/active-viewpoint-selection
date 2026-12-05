@@ -6,6 +6,11 @@ A closed-loop active-perception system. A camera orbits a 3D face rendered in NV
 
 Four viewpoint policies are compared on identical starting observations, under two controlled conditions that differ only by the presence of reflective eyeglasses.
 
+## Team contributions (Team 13)
+
+- **Shih-Yu Yang:** 3D head-and-eyeglass asset integration and alignment in NVIDIA Isaac Sim; asymmetric T-zone PBR skin modeling and optical lens contamination pipeline; Grace HPRC GPU cluster debugging and end-to-end execution of all controlled experiments (finalDC) and visual trajectory renders.
+- **Qingxiao Xu:** Initial Isaac Sim environment prototyping and lightning talk simulation; modular evaluation pipeline scaffolding; final presentation slide deck synthesis and GitHub repository organization.
+
 ## Main results
 
 Paired evaluation, 5 held-out test scenes × 4 start viewpoints = 20 episodes per policy and condition, budget = 5 camera moves.
