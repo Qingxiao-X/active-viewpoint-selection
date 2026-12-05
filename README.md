@@ -8,7 +8,7 @@ Four viewpoint policies are compared on identical starting observations, under t
 
 ## Main results
 
-Paired evaluation, 5 held-out test scenes × 4 start viewpoints = 20 episodes per policy and condition, budget = 5 camera moves. Source: slide 7 of `docs/Team13_Final_Presentation.pptx`; machine-readable copy in `results/main_results.csv`.
+Paired evaluation, 5 held-out test scenes × 4 start viewpoints = 20 episodes per policy and condition, budget = 5 camera moves.
 
 **Exp. 1: T-zone + Reflective Glasses + Camera Contamination**
 
@@ -36,7 +36,7 @@ Column definitions (from `avs/evaluate.py`, `summarize()`):
 - **Path Length**: mean total camera travel (m) over valid episodes.
 - **Mean Previews**: mean candidate renders per episode. Only `greedy_preview` renders candidates before moving; `learned` uses zero previews.
 
-Correct-acceptance vs. action budget (`results/success_vs_budget.csv`, read from the slide 7 curves; approximate, budget-5 values match the table):
+Correct-acceptance vs. action budget (`results/success_vs_budget.csv`; approximate, budget-5 values match the table):
 
 | Budget | Exp. 1 random | Exp. 1 heuristic | Exp. 1 preview | Exp. 1 learned | Exp. 2 random | Exp. 2 heuristic | Exp. 2 preview | Exp. 2 learned |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -47,7 +47,7 @@ Correct-acceptance vs. action budget (`results/success_vs_budget.csv`, read from
 | 4 | 0.85 | 1.00 | 1.00 | 1.00 | 0.45 | 0.35 | 0.60 | 0.50 |
 | 5 | 0.85 | 1.00 | 1.00 | 1.00 | 0.45 | 0.45 | 0.60 | 0.55 |
 
-**Reading the result.** With reflective glasses, the heuristic and learned policies reach 100% correct acceptance within 3 moves, and greedy preview reaches it at 4; random plateaus at 85%. Without glasses, success drops to 45–60% for all policies. The learned policy reaches 100% with glasses and 55% without, using zero preview renders. Greedy preview renders about 8 (glasses) to 33 (no glasses) candidate views per episode for a similar result. The presenters' speaker notes suggest the harder no-glasses case may come from the bare T-zone's veiling glare and fewer stable facial edges, but no separate experiment isolates this.
+**Reading the result.** With reflective glasses, the heuristic and learned policies reach 100% correct acceptance within 3 moves, and greedy preview reaches it at 4; random plateaus at 85%. Without glasses, success drops to 45–60% for all policies. The learned policy reaches 100% with glasses and 55% without, using zero preview renders. Greedy preview renders about 8 (glasses) to 33 (no glasses) candidate views per episode for a similar result.
 
 **Caveat.** 20 paired episodes per condition on one enrolled identity. A difference of one or two episodes is not statistically strong. `incorrect_accept` is not reported because only one identity was enrolled.
 
@@ -107,7 +107,7 @@ scripts/
   make_results_table.py      rebuilds the results table from summary.csv
 results/
   main_results.csv           slide 7 table (both conditions, all policies)
-  success_vs_budget.csv      correct acceptance vs budget (read from slide 7 figure)
+  success_vs_budget.csv      correct acceptance vs budget (approximate)
 docs/
   Team13_Final_Presentation.pptx
 requirements.txt
