@@ -1,0 +1,8 @@
+{
+  "accept": {
+    "min_det_score": 0.70,
+    "min_top1_similarity": 0.27,
+    "min_margin": 0.0
+  },
+  "note": "Formal stopping rule: accept when D_t >= 0.70 and C_t >= 0.27. G_t is used as a physical degradation signal and policy feature, not a stopping threshold."
+}

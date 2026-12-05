@@ -44,15 +44,31 @@ OUTCOMES = ("correct_accept", "incorrect_accept", "budget_exhausted", "infra_err
 
 
 def accept(obs: PolicyObservation, rule: Dict) -> bool:
-    """Shared observable stopping criterion."""
+    """Shared stopping criterion for face verification.
+
+    The formal experiment accepts when detector confidence and ArcFace
+    identity similarity both pass their calibrated operational thresholds.
+    Glare remains an observation/policy feature and contamination trigger,
+    but is NOT an additional acceptance gate.
+    """
     if not obs.face_detected or obs.top1_similarity is None:
         return False
-    if obs.det_score is not None and obs.det_score < float(rule.get("min_det_score", 0.0)):
+
+    min_det = float(rule.get("min_det_score", 0.70))
+    min_top1 = float(rule.get("min_top1_similarity", 0.27))
+    min_margin = float(rule.get("min_margin", 0.0))
+
+    if obs.det_score is not None and obs.det_score < min_det:
         return False
-    if obs.top1_similarity < float(rule.get("min_top1_similarity", 0.0)):
+
+    if obs.top1_similarity < min_top1:
         return False
-    if obs.top2_margin is not None and obs.top2_margin < float(rule.get("min_margin", 0.0)):
+
+    # With a single enrolled identity, top2_margin is None; no margin
+    # rejection is applied in that case.
+    if obs.top2_margin is not None and obs.top2_margin < min_margin:
         return False
+
     return True
 
 
@@ -91,7 +107,8 @@ def build_episodes(cfg: Dict, identities: List[str]) -> List[Dict]:
 
 
 def run_episode(env, perception, gallery: Gallery, space: ActionSpace, policy, ep: Dict,
-                rule: Dict, budget: int, cond_bins: Dict | None = None) -> Dict:
+                rule: Dict, budget: int, cond_bins: Dict | None = None,
+                initial_obs: PolicyObservation | None = None) -> Dict:
     scene = ep["scene"]
     env.load_scene(scene)
     env.move_to(ep["start"])
@@ -127,13 +144,22 @@ def run_episode(env, perception, gallery: Gallery, space: ActionSpace, policy, e
         policy.previewer = previewer
     outcome = "budget_exhausted"
     try:
-        obs = sense(0)
+        # For paired evaluation, all policies in the same episode may receive
+        # exactly the same Step-0 observation. This avoids a policy-order/render
+        # artifact from changing the initial ArcFace or glare measurement.
+        if initial_obs is None:
+            obs = sense(0)
+        else:
+            obs = initial_obs
+        # Count Step-0 as one acquisition for every policy, even when its
+        # observation is shared across policies for fairness.
         rec["renders"] += 1
         for step in range(budget + 1):
             ok = accept(obs, rule)
-            trace.append({"step": step, "az": obs.azimuth, "el": obs.elevation, "detected": obs.face_detected,
-                          "top1": obs.top1_similarity, "margin": obs.top2_margin, "glare": obs.glare_fraction,
-                          "accepted": ok})
+            trace.append({"step": step, "az": obs.azimuth, "el": obs.elevation,
+                          "detected": obs.face_detected, "det_score": obs.det_score,
+                          "top1": obs.top1_similarity, "margin": obs.top2_margin,
+                          "glare": obs.glare_fraction, "accepted": ok})
             if ok:
                 rec["accepted_step"] = step
                 rec["predicted_identity"] = obs.predicted_identity
@@ -263,75 +289,97 @@ def evaluate(cfg: Dict, out_dir: str | None = None, verbose: bool = True) -> Dic
         policies = [build_policy(n, space, pcfg, ckpt) for n in ecfg["policies"]]
         recs: List[Dict] = []
         t0 = time.time()
+
+        # ------------------------------------------------------------------
+        # Paired / fair evaluation:
+        # Render each episode's initial observation ONCE, then give the exact
+        # same PolicyObservation to Random, Heuristic, Preview, and Learned.
+        # ------------------------------------------------------------------
+        shared_initial_obs: Dict[int, PolicyObservation] = {}
+        for ep in episodes:
+            env.load_scene(ep["scene"])
+            env.move_to(ep["start"])
+            frame0 = env.render()
+            shared_initial_obs[ep["episode_id"]] = build_observation(
+                env.current_viewpoint(), perception(frame0), gallery, step=0
+            )
+
         for p in policies:
             for ep in episodes:
-                recs.append(run_episode(env, perception, gallery, space, p, ep, rule, budget, cond_bins))
+                recs.append(
+                    run_episode(
+                        env, perception, gallery, space, p, ep, rule, budget,
+                        cond_bins,
+                        initial_obs=shared_initial_obs[ep["episode_id"]],
+                    )
+                )
             if verbose:
                 pr = [r for r in recs if r["policy"] == p.name and r["outcome"] != "infra_error"]
                 print(f"[eval] {p.name:17s} {len(pr)} valid episodes  success={_rate([r['success'] for r in pr]):.3f}  "
                       f"({time.time() - t0:.1f}s)")
-    finally:
-        env.close()
-
-    by_pol: Dict[str, List[Dict]] = {}
-    for r in recs:
-        by_pol.setdefault(r["policy"], []).append(r)
-    summary = {p: summarize(rs, budget) for p, rs in by_pol.items()}
-    cond_keys = sorted({k for r in recs for k in r if k.startswith("cond.")})
-    by_cond = []
-    for p, rs in by_pol.items():
-        for ck in cond_keys:
-            for val in sorted({r[ck] for r in rs}):
-                sub = [r for r in rs if r[ck] == val and r["outcome"] != "infra_error"]
-                by_cond.append({"policy": p, "condition": ck[5:], "value": val, "n": len(sub),
-                                "success_rate": _rate([r["success"] for r in sub]),
-                                "incorrect_accept_rate": _rate([r["outcome"] == "incorrect_accept" for r in sub]),
-                                "mean_path_length_m": _rate([r["path_length"] for r in sub])})
-    splits_seen = sorted({r["split"] for r in recs})
-    by_split = {s: {p: summarize([r for r in rs if r["split"] == s], budget) for p, rs in by_pol.items()}
-                for s in splits_seen} if len(splits_seen) > 1 else {}
-    paired = paired_comparison(by_pol, "learned", seed=int(ecfg.get("seed", 0))) if "learned" in by_pol else []
-
-    backend = cfg.get("env", {}).get("backend", "mock")
-    result = {
-        "note": ("MOCK ENVIRONMENT: software validation only, not evidence of real face-perception performance"
-                 if backend == "mock" else "isaac backend"),
-        "budget": budget, "accept_rule": rule, "n_episodes_per_policy": len(episodes),
-        "preview_baselines": [p.name for p in policies if p.uses_preview],
-        "summary": summary, "by_split": by_split, "paired_vs_learned": paired,
-    }
-    with open(os.path.join(out_dir, "summary.json"), "w") as f:
-        json.dump(result, f, indent=2)
-    flat = [{"policy": p, **{k: v for k, v in s.items() if not isinstance(v, list)},
-             "preview_baseline": p in result["preview_baselines"]} for p, s in summary.items()]
-    _write_csv(os.path.join(out_dir, "summary.csv"), flat)
-    _write_csv(os.path.join(out_dir, "success_vs_budget.csv"),
-               [{"policy": p, "budget": b, "success_rate": s["success_vs_budget"][b],
-                 "incorrect_accept_rate": s["incorrect_accept_vs_budget"][b]}
-                for p, s in summary.items() for b in range(budget + 1)])
-    _write_csv(os.path.join(out_dir, "by_condition.csv"), by_cond)
-    _write_csv(os.path.join(out_dir, "paired.csv"), paired)
-    _write_csv(os.path.join(out_dir, "episodes.csv"),
-               [{k: v for k, v in r.items() if k not in ("trace", "inference_ms_list")} for r in recs])
-    with open(os.path.join(out_dir, "episodes.jsonl"), "w") as f:
+        by_pol: Dict[str, List[Dict]] = {}
         for r in recs:
-            f.write(json.dumps(r) + "\n")
-    try:
-        from .plots import make_plots
+            by_pol.setdefault(r["policy"], []).append(r)
+        summary = {p: summarize(rs, budget) for p, rs in by_pol.items()}
+        cond_keys = sorted({k for r in recs for k in r if k.startswith("cond.")})
+        by_cond = []
+        for p, rs in by_pol.items():
+            for ck in cond_keys:
+                for val in sorted({r[ck] for r in rs}):
+                    sub = [r for r in rs if r[ck] == val and r["outcome"] != "infra_error"]
+                    by_cond.append({"policy": p, "condition": ck[5:], "value": val, "n": len(sub),
+                                    "success_rate": _rate([r["success"] for r in sub]),
+                                    "incorrect_accept_rate": _rate([r["outcome"] == "incorrect_accept" for r in sub]),
+                                    "mean_path_length_m": _rate([r["path_length"] for r in sub])})
+        splits_seen = sorted({r["split"] for r in recs})
+        by_split = {s: {p: summarize([r for r in rs if r["split"] == s], budget) for p, rs in by_pol.items()}
+                    for s in splits_seen} if len(splits_seen) > 1 else {}
+        paired = paired_comparison(by_pol, "learned", seed=int(ecfg.get("seed", 0))) if "learned" in by_pol else []
 
-        make_plots(out_dir, result, by_cond, recs)
-    except ImportError as e:
-        print(f"[eval] plots skipped: {e}")
-    if verbose:
-        print(f"[eval] {result['note']}")
-        hdr = f"{'policy':17s} {'succ':>6s} {'wrong':>6s} {'exh':>6s} {'steps':>6s} {'path_m':>7s} {'prev':>6s} {'inf_ms':>7s} {'sense_ms':>8s}"
-        print(hdr)
-        for p, s in summary.items():
-            print(f"{p:17s} {s['success_rate']:6.3f} {s['incorrect_accept_rate']:6.3f} {s['budget_exhausted_rate']:6.3f} "
-                  f"{s['mean_steps_to_success']:6.2f} {s['mean_path_length_m']:7.3f} {s['mean_previews']:6.2f} "
-                  f"{s['inference_ms_mean']:7.3f} {s['sense_ms_mean']:8.3f}")
-        print(f"[eval] wrote {out_dir}")
-    return result
+        backend = cfg.get("env", {}).get("backend", "mock")
+        result = {
+            "note": ("MOCK ENVIRONMENT: software validation only, not evidence of real face-perception performance"
+                     if backend == "mock" else "isaac backend"),
+            "budget": budget, "accept_rule": rule, "n_episodes_per_policy": len(episodes),
+            "preview_baselines": [p.name for p in policies if p.uses_preview],
+            "summary": summary, "by_split": by_split, "paired_vs_learned": paired,
+        }
+        with open(os.path.join(out_dir, "summary.json"), "w") as f:
+            json.dump(result, f, indent=2)
+        flat = [{"policy": p, **{k: v for k, v in s.items() if not isinstance(v, list)},
+                 "preview_baseline": p in result["preview_baselines"]} for p, s in summary.items()]
+        _write_csv(os.path.join(out_dir, "summary.csv"), flat)
+        _write_csv(os.path.join(out_dir, "success_vs_budget.csv"),
+                   [{"policy": p, "budget": b, "success_rate": s["success_vs_budget"][b],
+                     "incorrect_accept_rate": s["incorrect_accept_vs_budget"][b]}
+                    for p, s in summary.items() for b in range(budget + 1)])
+        _write_csv(os.path.join(out_dir, "by_condition.csv"), by_cond)
+        _write_csv(os.path.join(out_dir, "paired.csv"), paired)
+        _write_csv(os.path.join(out_dir, "episodes.csv"),
+                   [{k: v for k, v in r.items() if k not in ("trace", "inference_ms_list")} for r in recs])
+        with open(os.path.join(out_dir, "episodes.jsonl"), "w") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        try:
+            from .plots import make_plots
+
+            make_plots(out_dir, result, by_cond, recs)
+        except ImportError as e:
+            print(f"[eval] plots skipped: {e}")
+        if verbose:
+            print(f"[eval] {result['note']}")
+            hdr = f"{'policy':17s} {'succ':>6s} {'wrong':>6s} {'exh':>6s} {'steps':>6s} {'path_m':>7s} {'prev':>6s} {'inf_ms':>7s} {'sense_ms':>8s}"
+            print(hdr)
+            for p, s in summary.items():
+                print(f"{p:17s} {s['success_rate']:6.3f} {s['incorrect_accept_rate']:6.3f} {s['budget_exhausted_rate']:6.3f} "
+                      f"{s['mean_steps_to_success']:6.2f} {s['mean_path_length_m']:7.3f} {s['mean_previews']:6.2f} "
+                      f"{s['inference_ms_mean']:7.3f} {s['sense_ms_mean']:8.3f}")
+            print(f"[eval] wrote {out_dir}")
+        return result
+    finally:
+        # Isaac Sim 5.1 may terminate the process during SimulationApp.close().
+        # Therefore every CSV/JSON/plot must be written BEFORE this point.
+        env.close()
 
 
 def main(argv=None):
