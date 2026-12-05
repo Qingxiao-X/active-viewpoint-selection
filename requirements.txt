@@ -1,9 +1,14 @@
-# core (simulator-independent): data, training, policy inference, evaluation on the mock env
-numpy>=1.24
-pyyaml>=6.0
-matplotlib>=3.7
-torch>=2.0          # CPU build is enough: pip install torch --index-url https://download.pytorch.org/whl/cpu
-pytest>=7.0
-# real pipeline only (not installed here):
-#   insightface, onnxruntime(-gpu)  -> avs.perception.InsightFacePerception
-#   Isaac Sim 4.5+/5.x python env  -> avs.envs.isaac_env.IsaacViewpointEnv
+# Core (CPU, simulator-independent pipeline: data, training, policy inference, mock evaluation)
+numpy
+pyyaml
+torch
+pillow
+matplotlib
+
+# Perception (face detection + ArcFace identity), used by all real runs
+opencv-python-headless
+insightface
+onnxruntime
+
+# Simulator: NVIDIA Isaac Sim 5.1.0 is NOT installed by pip. It is run through a
+# Singularity/Apptainer image via scripts/_isaac_exec.sh (set ISAAC_SANDBOX).

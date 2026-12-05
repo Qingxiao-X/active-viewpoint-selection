@@ -136,45 +136,53 @@ def collect(cfg: Dict, out_dir: str | None = None, verbose: bool = True) -> Data
             if verbose and ((si + 1) % max(1, len(scenes) // 10) == 0 or si + 1 == len(scenes)):
                 print(f"[collect] scene {si + 1}/{len(scenes)}  states={state_id}  renders={n_render}  "
                       f"failures={len(failures)}  {time.time() - t0:.1f}s")
+        arrays = {}
+        for k, v in cols.items():
+            if k in ("group.identity", "status"):
+                arrays[k] = np.array(v, dtype=str)
+            elif k in ("group.scene_id", "group.state_id", "act.action_index"):
+                arrays[k] = np.array(v, dtype=np.int64)
+            else:
+                arrays[k] = np.array(v, dtype=np.float64)
+        meta = {
+            "schema_version": DATASET_SCHEMA_VERSION,
+            "created": _dt.datetime.now().isoformat(timespec="seconds"),
+            "backend": cfg.get("env", {}).get("backend", "mock"),
+            "software_validation_only": cfg.get("env", {}).get("backend", "mock") == "mock",
+            "exact_restore": bool(getattr(env, "exact_restore", False)),
+            "action_space": space.to_config(),
+            "label": label_cfg,
+            "n_identities": len(gallery),
+            "identities": gallery.ids,
+            "n_scenes": len(scenes),
+            "n_states": state_id,
+            "n_rows": int(len(arrays.get("status", []))),
+            "status_counts": {s: int(np.sum(arrays["status"] == s)) for s in (STATUS_OK, STATUS_INVALID, STATUS_RENDER_FAIL)}
+            if "status" in arrays else {},
+            "collection_cost": {"renders_total": n_render, "candidate_renders": n_cand_render,
+                                "render_perception_seconds": round(t_render, 3),
+                                "wall_seconds": round(time.time() - t0, 3)},
+            "failures": failures,
+            "restore_checks": restore_checks,
+            "config": cfg,
+        }
+        ds = Dataset(arrays, meta, scenes)
+        ds.save(out_dir)
+        gallery.save(os.path.join(out_dir, "gallery.npz"))
+        if verbose:
+            print(f"[collect] wrote {out_dir}: {meta['n_rows']} rows, status={meta['status_counts']}", flush=True)
+        return ds
+    except BaseException:
+        import sys, traceback
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            env.close()
+        finally:
+            os._exit(1)
     finally:
         env.close()
-
-    arrays = {}
-    for k, v in cols.items():
-        if k in ("group.identity", "status"):
-            arrays[k] = np.array(v, dtype=str)
-        elif k in ("group.scene_id", "group.state_id", "act.action_index"):
-            arrays[k] = np.array(v, dtype=np.int64)
-        else:
-            arrays[k] = np.array(v, dtype=np.float64)
-    meta = {
-        "schema_version": DATASET_SCHEMA_VERSION,
-        "created": _dt.datetime.now().isoformat(timespec="seconds"),
-        "backend": cfg.get("env", {}).get("backend", "mock"),
-        "software_validation_only": cfg.get("env", {}).get("backend", "mock") == "mock",
-        "exact_restore": bool(getattr(env, "exact_restore", False)),
-        "action_space": space.to_config(),
-        "label": label_cfg,
-        "n_identities": len(gallery),
-        "identities": gallery.ids,
-        "n_scenes": len(scenes),
-        "n_states": state_id,
-        "n_rows": int(len(arrays.get("status", []))),
-        "status_counts": {s: int(np.sum(arrays["status"] == s)) for s in (STATUS_OK, STATUS_INVALID, STATUS_RENDER_FAIL)}
-        if "status" in arrays else {},
-        "collection_cost": {"renders_total": n_render, "candidate_renders": n_cand_render,
-                            "render_perception_seconds": round(t_render, 3),
-                            "wall_seconds": round(time.time() - t0, 3)},
-        "failures": failures,
-        "restore_checks": restore_checks,
-        "config": cfg,
-    }
-    ds = Dataset(arrays, meta, scenes)
-    ds.save(out_dir)
-    gallery.save(os.path.join(out_dir, "gallery.npz"))
-    if verbose:
-        print(f"[collect] wrote {out_dir}: {meta['n_rows']} rows, status={meta['status_counts']}")
-    return ds
 
 
 def main(argv=None):
